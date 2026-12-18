@@ -287,13 +287,14 @@ footer{border-top:1px solid var(--line);padding:18px 0 30px;font-size:14px;color
 
 </main>
 <footer><div class="wrap">
-  Practice only. All money here is pretend. Prices come from Binance's free public market data when your browser can reach it; otherwise the app shows clearly labelled simulated prices. Signals and test results describe the past and are not financial advice.
+  Practice only. All money here is pretend. Prices come from Binance's free public market data (or CryptoCompare if Binance can't be reached); otherwise the app shows clearly labelled simulated prices. Signals and test results describe the past and are not financial advice.
 </div></footer>
 
 <dialog id="dlg"><div id="dlgBody"></div></dialog>
 <div id="toast" role="status" aria-live="polite"></div>
 
-<script src="https://unpkg.com/lightweight-charts@4.2.3/dist/lightweight-charts.standalone.production.js"></script>
+<script src="lightweight-charts.js"></script>
+<script>window.LightweightCharts||document.write('<script src="https://unpkg.com/lightweight-charts@4.2.3/dist/lightweight-charts.standalone.production.js"><\/script>')</script>
 <script>
 {
 const SYMS=[['BTCUSDT','Bitcoin','BTC'],['ETHUSDT','Ethereum','ETH'],['SOLUSDT','Solana','SOL'],['BNBUSDT','BNB','BNB'],['XRPUSDT','XRP','XRP'],['DOGEUSDT','Dogecoin','DOGE']];
@@ -357,21 +358,53 @@ async function cloudSave(){
 let LIVE=null,host=0;
 const P={},kc={},simNow={};
 const SIMBASE={BTCUSDT:95000,ETHUSDT:3400,SOLUSDT:180,BNBUSDT:650,XRPUSDT:2.2,DOGEUSDT:0.3};
+let SRC='bn';
+async function get(url){
+  const c=new AbortController(),t=setTimeout(()=>c.abort(),6000);
+  try{const r=await fetch(url,{signal:c.signal});if(!r.ok)throw new Error(r.status);return await r.json()}finally{clearTimeout(t)}
+}
 async function api(path){
   for(let k=0;k<HOSTS.length;k++){
     const h=(host+k)%HOSTS.length;
+    try{const j=await get(HOSTS[h]+path);host=h;return j}catch(e){}
+  }
+  throw new Error('unreachable');
+}
+const CC='https://min-api.cryptocompare.com/data/',CCIV={'15m':['histominute',15],'1h':['histohour',1],'4h':['histohour',4],'1d':['histoday',1]};
+async function liveK(sym,iv){
+  const order=SRC==='cc'?['cc','bn']:['bn','cc'];
+  for(const p of order){
     try{
-      const c=new AbortController(),t=setTimeout(()=>c.abort(),8000);
-      const r=await fetch(HOSTS[h]+path,{signal:c.signal});clearTimeout(t);
-      if(r.ok){host=h;return await r.json()}
+      if(p==='bn'){const raw=await api(`/api/v3/klines?symbol=${sym}&interval=${iv}&limit=1000`);SRC='bn';return raw.map(r=>({t:r[0],o:+r[1],h:+r[2],l:+r[3],c:+r[4],v:+r[5]}))}
+      const[ep,ag]=CCIV[iv],j=await get(`${CC}v2/${ep}?fsym=${TK[sym]}&tsym=USD&limit=1000&aggregate=${ag}`);
+      if(j.Response!=='Success')throw new Error('cc');
+      const d=j.Data.Data.filter(x=>x.close>0).map(x=>({t:x.time*1000,o:x.open,h:x.high,l:x.low,c:x.close,v:x.volumefrom}));
+      if(d.length<60)throw new Error('cc short');SRC='cc';return d;
     }catch(e){}
   }
   throw new Error('unreachable');
 }
+async function liveTick(){
+  const order=SRC==='cc'?['cc','bn']:['bn','cc'];
+  for(const p of order){
+    try{
+      if(p==='bn'){
+        const r=await api('/api/v3/ticker/24hr?symbols='+encodeURIComponent(JSON.stringify(SYMS.map(s=>s[0]))));
+        r.forEach(x=>P[x.symbol]={price:+x.lastPrice,chg:+x.priceChangePercent/100});SRC='bn';return;
+      }
+      const j=await get(`${CC}pricemultifull?fsyms=${SYMS.map(s=>s[2]).join(',')}&tsyms=USD`);
+      if(!j.RAW)throw new Error('cc');
+      for(const[s,,t]of SYMS){const x=j.RAW[t]?.USD;if(x)P[s]={price:+x.PRICE,chg:+x.CHANGEPCT24HOUR/100}}
+      SRC='cc';return;
+    }catch(e){}
+  }
+  throw new Error('unreachable');
+}
+let shownSrc='';
 function setLive(v){
-  if(LIVE===v)return;LIVE=v;
+  const key=v+SRC;LIVE=v;if(shownSrc===key)return;shownSrc=key;
   $('dot').className='dot '+(v?'on':'sim');
-  $('srcTxt').innerHTML=v?'<b>Live prices</b> from Binance public market data, updating every 10 seconds':'<b>Simulated prices.</b> This viewer blocks live market data, so prices here are made up for practice. Open the app from its own web address for real prices.';
+  $('srcTxt').innerHTML=v?`<b>Live prices</b> from ${SRC==='cc'?'CryptoCompare':'Binance'} public market data, updating every 10 seconds`:'<b>Simulated prices.</b> Live market data could not be reached from here, so prices are made up for practice. Check your connection, or open the app from its own web address for real prices.';
 }
 function rng(a){return()=>{a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
 function hash(s){let h=2166136261;for(const c of s)h=Math.imul(h^c.charCodeAt(0),16777619);return h>>>0}
@@ -393,8 +426,7 @@ async function klines(sym,iv,maxAge=60000){
   let d=null;
   if(LIVE!==false){
     try{
-      const raw=await api(`/api/v3/klines?symbol=${sym}&interval=${iv}&limit=1000`);
-      d=raw.map(r=>({t:r[0],o:+r[1],h:+r[2],l:+r[3],c:+r[4],v:+r[5]}));setLive(true);
+      d=await liveK(sym,iv);setLive(true);
     }catch(e){
       if(LIVE===null)setLive(false);
       else if(hit)return hit.d;
@@ -408,10 +440,7 @@ async function klines(sym,iv,maxAge=60000){
 async function tick(){
   if(LIVE!==false){
     try{
-      const q=encodeURIComponent(JSON.stringify(SYMS.map(s=>s[0])));
-      const r=await api('/api/v3/ticker/24hr?symbols='+q);
-      r.forEach(x=>P[x.symbol]={price:+x.lastPrice,chg:+x.priceChangePercent/100,hi:+x.highPrice,lo:+x.lowPrice});
-      setLive(true);
+      await liveTick();setLive(true);
     }catch(e){if(LIVE===null)setLive(false)}
   }
   if(LIVE===false){
